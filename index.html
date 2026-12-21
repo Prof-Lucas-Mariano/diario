@@ -142,6 +142,16 @@ function mkDrive(map,key,salt,fid,mt){
  function doUp(){const w=waiters;waiters=[];busy++;ch=ch.then(upload).then(()=>{busy--;w.forEach(x=>x.res())},e=>{busy--;w.forEach(x=>x.rej(e));try{warn(e&&e.message||'Falha ao salvar no Drive')}catch(_){}})}
  window.addEventListener('beforeunload',e=>{if(waiters.length||busy){e.preventDefault();e.returnValue=''}});
  return{stConn:'Conectado ao Google Drive',stSave:'Salvo no Google Drive ✓',cloudName:'seu Google Drive',
+  assets:{
+   async upload(f){await dTok();const iv=crypto.getRandomValues(new Uint8Array(12)),ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,await f.arrayBuffer())),by=new Uint8Array(12+ct.length);by.set(iv);by.set(ct,12);
+    const meta=JSON.stringify({name:'doc-'+Date.now()+'-'+Math.random().toString(36).slice(2,8)+'.bin',parents:['appDataFolder']});let j;
+    if(by.length<4*1048576){const bd='dmb'+Date.now();j=await (await gf('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+bd},body:new Blob(['--'+bd+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n',meta,'\r\n--'+bd+'\r\nContent-Type: application/octet-stream\r\n\r\n',by,'\r\n--'+bd+'--'])})).json()}
+    else{const i0=await gf('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id',{method:'POST',headers:{'Content-Type':'application/json; charset=UTF-8','X-Upload-Content-Type':'application/octet-stream','X-Upload-Content-Length':String(by.length)},body:meta}),loc=i0.headers.get('Location');if(!loc)throw new Error('o Google não iniciou o envio do arquivo grande');
+     j=await (await gf(loc,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:by})).json()}
+    return{id:'drv:'+j.id,url:'',sizeBytes:f.size,contentType:f.type||'application/pdf'}},
+   async read(aid){await dTok();const u=new Uint8Array(await (await gf('https://www.googleapis.com/drive/v3/files/'+aid.slice(4)+'?alt=media')).arrayBuffer());return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:u.slice(0,12)},key,u.slice(12)))},
+   async exists(aid){try{await dTok();await gf('https://www.googleapis.com/drive/v3/files/'+aid.slice(4)+'?fields=id');return true}catch(e){return false}},
+   async delete(aid){await dTok();try{await gf('https://www.googleapis.com/drive/v3/files/'+aid.slice(4),{method:'DELETE'})}catch(e){if(!/404|not found/i.test(e.message))throw e}}},
   signout(){try{google.accounts.oauth2.revoke(G.tok,()=>{})}catch(e){}G.tok='';G.exp=0},
   collection(){return{get:async()=>({docs:Object.keys(map).map(k=>({id:k,data:()=>({j:map[k]})}))}),
    doc:k=>({set:d=>new Promise((res,rej)=>{map[k]=d.j;waiters.push({res,rej});clearTimeout(timer);timer=setTimeout(doUp,1200)})})}}}}
@@ -433,11 +443,12 @@ function pres(k){const r=typeof k==='string'?R(k):k;if(!r)return[];return r.stud
 function tfAvg(c,s){const t=T(c);for(const tr of ['3','2','1']){const v=t.tr[tr].tf.map(i=>num(t.gr[tr+':'+s.id+':tf_'+i.id]??'')).filter(x=>x!==null);if(v.length>=3)return{tr,m:mean(v),n:v.length}}return null}
 /* ===== Relatório de reunião, queda brusca, radar, documentos ===== */
 /* ===== Backup de documentos, datas das avaliações, notas de outra escola ===== */
+async function blobBytes(aid){if(/^drv:/.test(aid)){const as=await getAssets();if(!as||!as.read)throw 0;return await as.read(aid)}const r=await fetch('/_blob/'+aid);if(!r.ok)throw 0;return new Uint8Array(await r.arrayBuffer())}
 async function bkFiles(){const it=((D.docs||{}).items)||[],out={},bad=[];
- for(const x of it){try{const r=await fetch('/_blob/'+x.aid);if(!r.ok)throw 0;const u=new Uint8Array(await r.arrayBuffer());let b='';for(let i=0;i<u.length;i+=0x8000)b+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));out[x.aid]=btoa(b)}catch(e){bad.push(x.name)}}
+ for(const x of it){try{const u=await blobBytes(x.aid);let b='';for(let i=0;i<u.length;i+=0x8000)b+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));out[x.aid]=btoa(b)}catch(e){bad.push(x.name)}}
  return{out,bad}}
 async function docsRestore(files){const r=D.docs,res={n:0,miss:0};if(!r||!r.items||!r.items.length)return res;const as=await getAssets();let ch=false;
- for(const x of r.items){let ex=false;try{const h=await fetch('/_blob/'+x.aid,{method:'HEAD'});ex=h.ok}catch(e){}
+ for(const x of r.items){let ex=false;try{if(/^drv:/.test(x.aid))ex=!!(as&&as.exists&&await as.exists(x.aid));else{const h=await fetch('/_blob/'+x.aid,{method:'HEAD'});ex=h.ok}}catch(e){}
   if(ex)continue;
   if(files&&files[x.aid]&&as){try{const bin=atob(files[x.aid]),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);const up=await as.upload(new File([u],x.name+'.pdf',{type:'application/pdf'}));x.aid=up.id;x.size=up.sizeBytes||u.length;res.n++;ch=true}catch(e){res.miss++}}
   else res.miss++}
@@ -567,7 +578,7 @@ function radarAnual(c,t){const av=a=>a.fin!==null?a.fin:a.proj,vals=t.students.m
  return radarCard(vals,'Radar da turma · anual (média do ano, ou parcial ~)',ex)}
 const DCATS=['Relatório individual','Reunião de pais ou professores','Planejamento','Entregue à coordenação','Outro'];
 let assetsNs=null,docsRdy=null;
-function getAssets(){return assetsNs||(assetsNs=(async()=>{try{const cl=window.claude;return cl?await cl.use('assets'):null}catch(e){return null}})())}
+function getAssets(){return assetsNs||(assetsNs=(async()=>{try{if(db&&db.assets)return db.assets;const cl=window.claude;return cl?await cl.use('assets'):null}catch(e){return null}})())}
 const kbs=n=>n>=1048576?(n/1048576).toFixed(1).replace('.',',')+' MB':Math.max(1,Math.round((n||0)/1024))+' KB';
 async function docUpload(files){
  const as=await getAssets();if(!as){V.msg='Envio de PDF indisponível aqui. Abra o diário pelo link do artefato (em uma aba própria do navegador).';render();return}
@@ -584,10 +595,10 @@ function vDocs(){
  if(docsRdy===null){docsRdy=false;getAssets().then(a=>{docsRdy=!!a;if(V.tab==='docs')render()})}
  const f=V.dcat||'',q=(V.dq||'').toLowerCase(),L=r.items.slice().sort((a,b)=>b.d.localeCompare(a.d)||b.id.localeCompare(a.id)).filter(x=>(!f||x.cat===f)&&(!q||(x.name+' '+(x.note||'')).toLowerCase().includes(q)));
  let h='<h2>Documentos</h2><p class="mut">Guarde aqui os PDFs que você produz ao longo do ano: relatórios individuais, planejamento entregue à coordenação e o que mais quiser. Eles ficam na sua conta.</p>';
- h+=docsRdy?`<div class="card"><div class="row"><select id="dcat2" style="width:auto">${DCATS.map(x=>`<option>${x}</option>`).join('')}</select><input id="dnote" placeholder="Observação (opcional)" style="flex:1;min-width:160px"></div><p><input type="file" id="dfile" data-ch="docup" accept="application/pdf,.pdf" multiple></p><p class="mut" style="margin:0">Escolha o tipo e a observação antes de selecionar o(s) arquivo(s). Até 32 MB por PDF.</p></div>`:'<div class="card hot">O envio de PDF só funciona abrindo o diário pelo link do artefato, em uma aba própria do navegador (e com permissão de edição). Os documentos já guardados aparecem abaixo.</div>';
+ h+=docsRdy?`<div class="card"><div class="row"><select id="dcat2" style="width:auto">${DCATS.map(x=>`<option>${x}</option>`).join('')}</select><input id="dnote" placeholder="Observação (opcional)" style="flex:1;min-width:160px"></div><p><input type="file" id="dfile" data-ch="docup" accept="application/pdf,.pdf" multiple></p><p class="mut" style="margin:0">Escolha o tipo e a observação antes de selecionar o(s) arquivo(s). Até 32 MB por PDF.</p></div>`:'<div class="card hot">O envio de PDF não está disponível nesta forma de abrir o diário. Use o endereço do GitHub (entrando com o Google) ou o link do artefato do Claude, em uma aba própria do navegador. Os documentos já guardados aparecem abaixo.</div>';
  h+='<div class="chips" style="margin-top:10px">'+[['','Todos'],...DCATS.map(x=>[x,x])].map(x=>`<button data-a="dcat" data-id="${esc(x[0])}" class="${f===x[0]?'on':''}">${esc(x[1])}</button>`).join('')+'</div>';
  h+=`<div class="row" style="margin:8px 0"><input id="dqs" data-ch="dq" placeholder="Buscar pelo nome ou observação" value="${esc(V.dq||'')}"></div>`;
- return h+(L.length?L.map(x=>`<div class="card"><div class="row" style="justify-content:space-between"><span><b>${esc(x.name)}</b> <span class="mut">${esc(x.cat)} · ${br(x.d)} · ${kbs(x.size)}</span></span><span class="row"><a href="/_blob/${esc(x.aid)}" target="_blank" rel="noopener" style="padding:6px 12px;border:1px solid var(--ln);border-radius:8px;text-decoration:none">Abrir</a><button class="d s" data-a="docdel" data-id="${x.id}">${V.conf==='D'+x.id?'Confirmar?':'×'}</button></span></div>${x.note?`<div class="mut" style="white-space:pre-wrap">${esc(x.note)}</div>`:''}<details class="mut"><summary>Renomear ou mudar o tipo</summary><div class="row" style="margin:6px 0"><input data-ch="docname" data-id="${x.id}" value="${esc(x.name)}" style="flex:1;min-width:160px"><select data-ch="doccat" data-id="${x.id}" style="width:auto">${DCATS.map(c=>`<option ${x.cat===c?'selected':''}>${c}</option>`).join('')}</select></div><input data-ch="docnote" data-id="${x.id}" value="${esc(x.note||'')}" placeholder="Observação"></details></div>`).join(''):'<div class="empty">'+(r.items.length?'Nenhum documento com esse filtro.':'Nenhum documento guardado ainda.')+'</div>')}
+ return h+(L.length?L.map(x=>`<div class="card"><div class="row" style="justify-content:space-between"><span><b>${esc(x.name)}</b> <span class="mut">${esc(x.cat)} · ${br(x.d)} · ${kbs(x.size)}</span></span><span class="row">${/^drv:/.test(x.aid)?`<button class="s" data-a="docopen" data-id="${x.id}">Abrir</button>`:`<a href="/_blob/${esc(x.aid)}" target="_blank" rel="noopener" style="padding:6px 12px;border:1px solid var(--ln);border-radius:8px;text-decoration:none">Abrir</a>`}<button class="d s" data-a="docdel" data-id="${x.id}">${V.conf==='D'+x.id?'Confirmar?':'×'}</button></span></div>${x.note?`<div class="mut" style="white-space:pre-wrap">${esc(x.note)}</div>`:''}<details class="mut"><summary>Renomear ou mudar o tipo</summary><div class="row" style="margin:6px 0"><input data-ch="docname" data-id="${x.id}" value="${esc(x.name)}" style="flex:1;min-width:160px"><select data-ch="doccat" data-id="${x.id}" style="width:auto">${DCATS.map(c=>`<option ${x.cat===c?'selected':''}>${c}</option>`).join('')}</select></div><input data-ch="docnote" data-id="${x.id}" value="${esc(x.note||'')}" placeholder="Observação"></details></div>`).join(''):'<div class="empty">'+(r.items.length?'Nenhum documento com esse filtro.':'Nenhum documento guardado ainda.')+'</div>')}
 function alertas(){const o={tf:[],gp:[],qb:[]};TS.forEach(c=>{T(c).students.forEach(s=>{const a=tfAvg(c,s);if(a&&a.m<1)o.tf.push({c,s,a});qbOf(c,s).forEach(x=>o.qb.push(x))})});['pl','pj'].forEach(k=>GRD(k).groups.forEach(gp=>pres(gp).forEach(x=>{if(x.t>=3&&x.pct<LIM(k))o.gp.push({k,gn:gp.name,...x})})));return o}
 const pc=x=>Math.round(x*100)+'%';
 const LIM=k=>k==='pl'?.66:.6;
@@ -848,6 +859,8 @@ document.addEventListener('click',async ev=>{
    else{V.sub='notas';warn(add.length+' aluno(s) adicionado(s) à turma '+TN[c]+'.','info')}}
  else if(a==='rpt'){const s0=T(c).students.find(x=>x.id===id);await rExport(c,[id],'Relatorio_reuniao_'+pf(s0?s0.name:'aluno').replace(/[^A-Za-z0-9]+/g,'_'))}
    else if(a==='rptall'){await rExport(c,T(c).students.map(x=>x.id),'Relatorio_reuniao_'+pf(TN[c]).replace(/[^A-Za-z0-9]+/g,'_'))}
+   else if(a==='docopen'){const x=g('docs',{items:[]}).items.find(y=>y.id===id),as=await getAssets();if(!x||!as||!as.read)return;const w=window.open('','_blank');
+    try{if(w)w.document.write('Abrindo documento…');const u=await as.read(x.aid),url=URL.createObjectURL(new Blob([u],{type:'application/pdf'}));if(w)w.location.href=url;else location.href=url;setTimeout(()=>URL.revokeObjectURL(url),180000)}catch(e){if(w)w.close();warn('Não consegui abrir o documento: '+((e&&e.message)||'erro'))}return}
    else if(a==='dcat'){V.dcat=id}
    else if(a==='docdel'){const r=g('docs',{items:[]}),x=r.items.find(y=>y.id===id);if(!x||!ask('D'+id))return;try{const as=await getAssets();if(as)await as.delete(x.aid)}catch(e){}r.items=r.items.filter(y=>y.id!==id);key='docs'}
    else if(a==='stmv'){const m=moveStudent(c,val('mvc'+id),id,val('mvd'+id)||today());if(m)V.msg=m;key='t_'+c}
